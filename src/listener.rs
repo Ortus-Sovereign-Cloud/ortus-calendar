@@ -56,12 +56,33 @@ fn tls() -> Option<Arc<tokio_rustls::rustls::ServerConfig>> {
     Some(Arc::new(config))
 }
 
+/// Whom the listener serves: one installation, or (hosted Ortus) every
+/// workspace, found from each request's host name.
+#[derive(Clone)]
+pub enum Target {
+    One(Arc<Instance>),
+    Many(Arc<dyn ortus_core::app::Finder>),
+}
+
 /// The role task.
 pub fn run(
     instance: Arc<Instance>,
-    mut stop: ortus_core::app::Stop,
+    stop: ortus_core::app::Stop,
 ) -> ortus_core::storage::BoxFuture<'static, Result<(), String>> {
-    Box::pin(async move {
+    Box::pin(listen(Target::One(instance), stop))
+}
+
+/// The hosted task: one pair of DAV listeners for every workspace; a
+/// request's `Host` names its workspace, as on the web port.
+pub fn run_hosted(
+    finder: Arc<dyn ortus_core::app::Finder>,
+    stop: ortus_core::app::Stop,
+) -> ortus_core::storage::BoxFuture<'static, Result<(), String>> {
+    Box::pin(listen(Target::Many(finder), stop))
+}
+
+async fn listen(target: Target, mut stop: ortus_core::app::Stop) -> Result<(), String> {
+    {
         let plain = std::env::var("ORTUS_DAV_LISTEN").unwrap_or_else(|_| "127.0.0.1:8008".into());
         let listener = TcpListener::bind(&plain)
             .await
@@ -74,18 +95,28 @@ pub fn run(
                 .await
                 .map_err(|e| format!("DAV on {secure}: {e}"))?;
             println!("ortus: calendar: CalDAV and CardDAV with TLS on {secure}");
-            let (instance2, mut stop2) = (Arc::clone(&instance), stop.clone());
+            let (target2, mut stop2) = (target.clone(), stop.clone());
             tokio::spawn(async move {
-                let _ = serve(instance2, tls_listener, &mut stop2, Some(config)).await;
+                let _ = serve_target(target2, tls_listener, &mut stop2, Some(config)).await;
             });
         }
-        serve(instance, listener, &mut stop, None).await
-    })
+        serve_target(target, listener, &mut stop, None).await
+    }
 }
 
 /// Accepts connections until `stop` turns true.
 pub async fn serve(
     instance: Arc<Instance>,
+    listener: TcpListener,
+    stop: &mut ortus_core::app::Stop,
+    tls: Option<Arc<tokio_rustls::rustls::ServerConfig>>,
+) -> Result<(), String> {
+    serve_target(Target::One(instance), listener, stop, tls).await
+}
+
+/// As [`serve`], for one installation or every hosted workspace.
+pub async fn serve_target(
+    target: Target,
     listener: TcpListener,
     stop: &mut ortus_core::app::Stop,
     tls: Option<Arc<tokio_rustls::rustls::ServerConfig>>,
@@ -110,7 +141,7 @@ pub async fn serve(
                     }
                     *count += 1;
                 }
-                let (instance, tls, counts) = (Arc::clone(&instance), tls.clone(), Arc::clone(&per_address));
+                let (target, tls, counts) = (target.clone(), tls.clone(), Arc::clone(&per_address));
                 tokio::spawn(async move {
                     let _permit = permit;
                     let _leave = Leave(counts, peer.ip());
@@ -121,7 +152,7 @@ pub async fn serve(
                         },
                         None => Box::new(socket),
                     };
-                    let _ = connection(instance, stream, peer).await;
+                    let _ = connection(target, stream, peer).await;
                 });
             }
             _ = stop.changed() => return Ok(()),
@@ -156,7 +187,7 @@ fn simple(
 
 /// One connection: requests one after another while the client keeps it.
 async fn connection(
-    instance: Arc<Instance>,
+    serving: Target,
     stream: Box<dyn Stream>,
     peer: std::net::SocketAddr,
 ) -> Result<(), String> {
@@ -177,6 +208,7 @@ async fn connection(
         };
         let keep = version == "HTTP/1.1"
             && !find("connection").is_some_and(|c| c.eq_ignore_ascii_case("close"));
+        let host = find("host").unwrap_or_default();
         let request = Request {
             method: method.clone(),
             request_uri: target.clone(),
@@ -184,7 +216,27 @@ async fn connection(
             headers,
             body: body.into(),
         };
-        let response = route(&instance, request.clone(), peer).await;
+        let response = match &serving {
+            Target::One(instance) => route(instance, request.clone(), peer).await,
+            Target::Many(finder) => {
+                // The host without its port names the workspace.
+                let host = host.rsplit_once(':').map_or(host.as_str(), |(h, _)| h);
+                match finder.by_domain(&host.to_ascii_lowercase()).await {
+                    Ok(Some(instance)) => {
+                        finder.in_use(&instance);
+                        route(&instance, request.clone(), peer).await
+                    }
+                    Ok(None) => simple(STATUS_CODE_REASON_PHRASE.n404_not_found, "Not found"),
+                    Err(e) => {
+                        eprintln!("ortus: calendar: finding the workspace of {host}: {e}");
+                        simple(
+                            STATUS_CODE_REASON_PHRASE.n503_service_unavailable,
+                            "Try again later",
+                        )
+                    }
+                }
+            }
+        };
         let bytes = Response::generate_response(response, request);
         let writer = reader.get_mut();
         tokio::time::timeout(IDLE, async {

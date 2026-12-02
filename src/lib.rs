@@ -76,6 +76,14 @@ impl App for Calendar {
         }]
     }
 
+    fn hosted_tasks(&self) -> Vec<ortus_core::app::HostedTask> {
+        vec![ortus_core::app::HostedTask {
+            role: ortus_core::config::Role::Web,
+            name: "dav",
+            run: listener::run_hosted,
+        }]
+    }
+
     fn web_file(&self, path: &str) -> Option<Cow<'static, [u8]>> {
         Web::get(path).map(|file| file.data)
     }
