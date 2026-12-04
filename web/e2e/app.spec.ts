@@ -27,11 +27,16 @@ for (const [code, texts, dir] of [
       code,
     );
     await page.goto("/calendar");
+    // The heading is the week's dates; the views are in the language.
+    const calendar = page.locator("ortus-calendar-app");
+    await expect(calendar.getByRole("heading", { level: 1 })).toBeVisible();
     await expect(
-      page
-        .locator("ortus-calendar-app")
-        .getByRole("heading", { level: 1, name: texts.calendar as string }),
+      calendar
+        .getByRole("group", { name: texts.view as string })
+        .getByRole("button", { name: texts.viewDay as string, exact: true }),
     ).toBeVisible();
+    await page.goto("/calendar?view=day");
+    await expect(calendar.getByRole("heading", { level: 2, name: texts.coloursMean as string })).toBeVisible();
     await page.goto("/people");
     await expect(
       page

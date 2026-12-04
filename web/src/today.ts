@@ -121,8 +121,9 @@ export class OrtusCalendarToday extends LitElement {
     return `${f.format(e.start)}–${f.format(e.end)}`;
   }
 
-  /** A call to join: an Ortus call or a link given as the place. */
+  /** A call to join: the event's own, an Ortus call or a link given as the place. */
   private joinLink(e: CalEvent): string | null {
+    if (e.call) return e.call;
     const place = e.location.trim();
     if (place.startsWith("/calls")) return place;
     try {

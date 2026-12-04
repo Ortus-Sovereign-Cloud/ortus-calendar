@@ -1,7 +1,10 @@
-// The web calendar (board WebCalendar): the work week with repeats, the
-// current time, focus time and an invitation waiting; making an event
-// with a colleague and a time that works; the month and a day. Answering
-// invitations is tested where mail brings them (the stories).
+// The web calendar (boards CalendarWeek, EventNew, Calendar): the
+// seven-day week with repeats, the current time, focus time and an
+// invitation waiting; making an event with a colleague and a time that
+// works across the next days; the month and a day as a timeline.
+// Answering invitations is tested where mail brings them (the stories).
+// The Next UI's own checks (kinds, the day's free gaps, the dialog's
+// chips, call and reminder) are in calendar-next.spec.ts.
 import {
   expect,
   test,
@@ -96,16 +99,18 @@ test("the week shows each day's events, repeats and the time now", async ({
   page,
 }) => {
   await page.goto("/calendar");
+  // The week's dates are the heading: seven days, Monday to Sunday.
   await expect(
-    week(page).getByRole("heading", { level: 1, name: en.calendar }),
+    week(page).getByRole("heading", { level: 1, name: /Nov 16\s–\s22, 2026/ }),
   ).toBeVisible();
-  await expect(week(page).locator(".range")).toHaveText(/Nov 16\s–\s20, 2026/);
+  await expect(week(page).locator(".col")).toHaveCount(7);
   await expect(week(page).locator(".ev", { hasText: "Standup" })).toHaveCount(
     5,
   );
   await expect(week(page).locator(".ev.focus")).toContainText(
     "Focus: bus plan",
   );
+  await expect(week(page).locator(".ev.focus")).toHaveAttribute("data-kind", "focus");
   await expect(week(page).locator(".col.today .now")).toBeVisible();
   // A calendar can be hidden.
   await week(page).getByRole("checkbox", { name: "Regional office" }).uncheck();
@@ -128,15 +133,24 @@ test("a new event with a colleague takes a time that works", async ({
   await editor.getByLabel(en.date).fill("2026-11-19");
   await editor.getByLabel(en.starts).fill("09:30");
   await editor.getByLabel(en.ends).fill("11:00");
-  await editor.getByLabel(en.attendees).fill("marek@ministry.example");
-  const times = editor.getByRole("region", { name: en.timesThatWork });
-  // 90 minutes: 08:00 fits before the standup (09:30), then 10:00.
-  await expect(times.getByRole("button", { name: "08:00" })).toBeVisible();
-  await times.getByRole("button", { name: "10:00" }).click();
+  // A colleague, chosen from the suggestions.
+  await editor.getByLabel(en.people).fill("marek@ministry.example");
+  await editor.getByRole("option", { name: /Marek Nowak/ }).click();
+  const times = editor.getByRole("region", { name: /Find a time/ });
+  // Both have calendars here.
+  await expect(times.getByRole("heading")).toHaveText("Find a time · all 2 free");
+  // 90 minutes: 08:00 fits before the standup (09:30), then 10:00; and
+  // the next days too.
+  await expect(times.getByRole("button", { name: "Thu 08:00" })).toBeVisible();
+  await expect(times.getByRole("button", { name: "Fri 08:00" })).toBeVisible();
+  await times.getByRole("button", { name: "Thu 10:00" }).click();
   await expect(editor.getByLabel(en.starts)).toHaveValue("10:00");
+  await expect(times.getByRole("button", { name: "Thu 10:00" })).toHaveAttribute("aria-pressed", "true");
   await editor.getByLabel(en.starts).fill("13:00");
   await editor.getByLabel(en.ends).fill("14:30");
-  await editor.getByRole("button", { name: en.save }).click();
+  // The address typed became a chip.
+  await expect(editor.locator(".chip")).toHaveText(/Marek Nowak/);
+  await editor.getByRole("button", { name: en.saveInvite }).click();
   await expect(editor).toBeHidden();
   const review = week(page).locator(".ev", { hasText: "Plan review" });
   await expect(review).toContainText("13:00–14:30");
@@ -171,7 +185,7 @@ test("the month and a day", async ({ page }) => {
   await week(page)
     .getByRole("button", { name: en.viewMonth, exact: true })
     .click();
-  await expect(week(page).locator(".range")).toHaveText("November 2026");
+  await expect(week(page).getByRole("heading", { level: 1 })).toHaveText("November 2026");
   await expect(
     week(page).locator(".month .ev", { hasText: "Week review" }),
   ).toHaveCount(1);
@@ -179,9 +193,13 @@ test("the month and a day", async ({ page }) => {
   await expect(
     week(page).getByRole("button", { name: en.viewDay, exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
-  await expect(week(page).locator(".ev", { hasText: "Standup" })).toHaveCount(
-    1,
-  );
+  // The day is a timeline: the date, what it holds, its free time.
+  await expect(week(page).getByRole("heading", { level: 1 })).toHaveText("Thursday, November 19");
+  const day = week(page).getByRole("list", { name: "Thursday, November 19" });
+  await expect(day.locator(".item", { hasText: "Standup" })).toHaveCount(1);
+  await expect(day.locator(".item", { hasText: "Plan review" })).toContainText("Meeting · 1 hr 30 min · 2 people");
+  await expect(day.locator(".item[data-kind=free]").first()).toContainText("Free for");
+  await expect(week(page).locator(".summary")).toHaveText("2 meetings");
 });
 
 test("someone outside picks an offered time without an account", async ({ browser, request }) => {

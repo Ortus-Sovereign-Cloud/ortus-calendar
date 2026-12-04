@@ -27,4 +27,8 @@ test("the start page's calendar card shows what is left of today", async ({ page
   await expect(row).toBeVisible();
   await expect(row.getByRole("link", { name: en.todayJoin })).toHaveAttribute("href", "/calls?room=flood-response");
   await expect(card.getByRole("link", { name: en.todayOpen })).toHaveAttribute("href", "/calendar?view=day");
+  // It opens the day's timeline, with the same call to join.
+  await card.getByRole("link", { name: en.todayOpen }).click();
+  const item = page.locator("ortus-calendar-week").locator(".item", { hasText: summary });
+  await expect(item.getByRole("link", { name: new RegExp(en.todayJoin) })).toHaveAttribute("href", "/calls?room=flood-response");
 });
