@@ -902,6 +902,59 @@ pub async fn receive(
     }
 }
 
+/// What comes next for the start page (core's Today): the person's timed
+/// events of the next day not yet over and not declined, with how many
+/// people are invited and where.
+pub async fn today(
+    instance: &Instance,
+    user: &str,
+    now: i64,
+) -> Result<ortus_core::today::Today, String> {
+    let s = instance.store.as_ref();
+    let mut next = Vec::new();
+    for item in agenda(instance, user, now, now + 86_400_000).await? {
+        if item.all_day || item.end_ms <= now || item.answer.as_deref() == Some("DECLINED") {
+            continue;
+        }
+        let (people, place) = match store::event_by_uid(s, user, &item.uid)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            Some(e) => {
+                let ics = Ics::parse(&e.ical);
+                let mut who: Vec<String> = ics.attendees().into_iter().map(|(a, _)| a).collect();
+                if let Some(org) = ics.organizer() {
+                    if !who.contains(&org) {
+                        who.push(org);
+                    }
+                }
+                let place = ics
+                    .lines
+                    .iter()
+                    .map(|l| split(l))
+                    .find(|(name, _, _)| name == "LOCATION")
+                    .map(|(_, _, v)| v.replace("\\,", ",").replace("\\n", " "))
+                    .filter(|v| !v.trim().is_empty());
+                (who.len() as i64, place)
+            }
+            None => (0, None),
+        };
+        next.push(ortus_core::today::Next {
+            title: item.summary,
+            start: item.start_ms,
+            end: item.end_ms,
+            path: item.item.path,
+            call: None,
+            people,
+            place,
+        });
+    }
+    Ok(ortus_core::today::Today {
+        next,
+        ..Default::default()
+    })
+}
+
 /// The person's events in a range, for the agenda.
 pub async fn agenda(
     instance: &Instance,

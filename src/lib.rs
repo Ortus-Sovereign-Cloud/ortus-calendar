@@ -48,6 +48,15 @@ impl App for Calendar {
         store::MIGRATIONS
     }
 
+    fn today<'a>(
+        &'a self,
+        instance: &'a ortus_core::instance::Instance,
+        user: &'a str,
+        now: i64,
+    ) -> ortus_core::storage::BoxFuture<'a, Result<ortus_core::today::Today, String>> {
+        Box::pin(schedule::today(instance, user, now))
+    }
+
     fn dav(&self) -> Option<ortus_core::dav::DavHandler> {
         Some(dav::calendar)
     }
