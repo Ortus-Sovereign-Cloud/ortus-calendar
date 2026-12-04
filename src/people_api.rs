@@ -55,29 +55,52 @@ async fn signed(
         .user)
 }
 
-/// Colleagues: ?q= (name or address), ?group= (a group id). Those not
-/// yet signed in count; suspended and unverified accounts do not.
+/// Colleagues: ?q= (name, address, job title or place), ?group= (a group
+/// id). Those not yet signed in count; suspended and unverified accounts
+/// do not. Each comes with what they set in their own settings: job title,
+/// phone, place and time zone (empty when not given).
 async fn directory(request: &Request, instance: &Arc<Instance>) -> Result<Response, ApiError> {
     signed(request, instance).await?;
     let s = instance.store.as_ref();
-    let q = query(request, "q");
+    let q = query(request, "q").trim().to_lowercase();
     let group = query(request, "group");
     if q.len() > 100 || group.len() > 100 {
         return Err(ApiError::bad_request("The search is too long."));
     }
-    let found = ortus_core::people::find(
-        s,
-        &q,
-        (!group.is_empty()).then_some(group.as_str()),
-        true,
-        500,
-    )
-    .await?;
+    // Job title and place are in each one's card, not in the accounts:
+    // the search runs here, over the cards; those found by name or
+    // address in the accounts come too, however many there are.
+    let group = (!group.is_empty()).then_some(group.as_str());
+    let mut found = ortus_core::people::find(s, "", group, true, 500).await?;
+    if !q.is_empty() {
+        for p in ortus_core::people::find(s, &q, group, true, 500).await? {
+            if !found.iter().any(|f| f.id == p.id) {
+                found.push(p);
+            }
+        }
+        found.sort_by(|a, b| (&a.name, &a.email).cmp(&(&b.name, &b.email)));
+    }
     let memberships = ortus_core::people::memberships(s).await?;
-    let people: Vec<Value> = found
-        .iter()
-        .map(|p| json!({"name": p.name, "email": p.email, "groups": memberships.get(&p.id).cloned().unwrap_or_default()}))
-        .collect();
+    let mut people = Vec::new();
+    for p in &found {
+        let card = ortus_core::auth::personal::card(s, &p.id).await?;
+        let hit = q.is_empty()
+            || [&p.name, &p.email, &card.title, &card.place]
+                .iter()
+                .any(|f| f.to_lowercase().contains(&q));
+        if hit {
+            people.push(json!({
+                "id": p.id,
+                "name": p.name,
+                "email": p.email,
+                "groups": memberships.get(&p.id).cloned().unwrap_or_default(),
+                "title": card.title,
+                "phone": card.phone,
+                "place": card.place,
+                "time_zone": card.time_zone,
+            }));
+        }
+    }
     let total = ortus_core::people::count(s, true).await?;
     Ok(ok(&json!({ "people": people, "total": total })))
 }
@@ -429,7 +452,7 @@ pub fn routes() -> Vec<Route> {
             Method::Get,
             "/people/directory",
             "directory",
-            "Colleagues, by ?q= (name or address) and ?group=.",
+            "Colleagues with their job title, phone, place and time zone, by ?q= (name, address, job title or place) and ?group=.",
             h_directory as ortus_core::api::Handler,
         ),
         route(

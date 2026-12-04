@@ -6,7 +6,7 @@ import { axe } from "./axe.js";
 
 test.use({ bypassCSP: true });
 
-const PAGES = ["/calendar", "/calendar?view=day", "/calendar?view=month", "/people", "/people?section=contacts"];
+const PAGES = ["/calendar", "/calendar?view=day", "/calendar?view=month", "/people", "/people?person=olena@ministry.example", "/people?section=groups", "/people?section=contacts"];
 
 for (const [name, size] of [["desktop", { width: 1440, height: 900 }], ["phone", { width: 390, height: 844 }]] as const) {
   for (const scheme of ["light", "dark"] as const) {

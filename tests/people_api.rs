@@ -1,4 +1,5 @@
-//! The people app's JSON API on both shapes: the directory and groups,
+//! The people app's JSON API on both shapes: the directory (with each
+//! one's job title, phone, place and time zone, searched too) and groups,
 //! and one's own contacts made, found, changed (keeping what the form
 //! does not show) and removed; nobody sees another's contacts.
 
@@ -85,6 +86,79 @@ fn directory_groups_and_contacts() {
         );
         let (_, team) = call(&client, &olena, "GET", "/people/directory?group=g1", None);
         assert_eq!(1, team["people"].as_array().unwrap().len());
+
+        // What each sets in their own settings comes with them, and the
+        // search finds them by job title and by place too.
+        let (status, _) = call(
+            &client,
+            &marek,
+            "PUT",
+            "/me/profile",
+            Some(
+                json!({"title": "Project architect", "phone": "+00 512 004 118", "place": "Kraków office"}),
+            ),
+        );
+        assert_eq!(200, status, "{name}");
+        let (status, _) = call(
+            &client,
+            &marek,
+            "PUT",
+            "/me/preferences",
+            Some(json!({"time_zone": "Europe/Warsaw"})),
+        );
+        assert_eq!(200, status, "{name}");
+        let (_, by_title) = call(
+            &client,
+            &olena,
+            "GET",
+            "/people/directory?q=Architect",
+            None,
+        );
+        let rows = by_title["people"].as_array().unwrap();
+        assert_eq!(1, rows.len(), "{name}: {by_title}");
+        assert_eq!(
+            (
+                json!("marek@ministry.example"),
+                json!("Project architect"),
+                json!("+00 512 004 118"),
+                json!("Kraków office"),
+                json!("Europe/Warsaw"),
+                json!(marek_id),
+            ),
+            (
+                rows[0]["email"].clone(),
+                rows[0]["title"].clone(),
+                rows[0]["phone"].clone(),
+                rows[0]["place"].clone(),
+                rows[0]["time_zone"].clone(),
+                rows[0]["id"].clone(),
+            ),
+            "{name}"
+        );
+        let (_, by_place) = call(
+            &client,
+            &olena,
+            "GET",
+            "/people/directory?q=krak%C3%B3w",
+            None,
+        );
+        assert_eq!(
+            1,
+            by_place["people"].as_array().unwrap().len(),
+            "{name}: {by_place}"
+        );
+        // Who set nothing has it all empty.
+        let (_, olena_row) = call(&client, &olena, "GET", "/people/directory?q=olena", None);
+        assert_eq!(
+            (json!(""), json!(""), json!(""), json!("")),
+            (
+                olena_row["people"][0]["title"].clone(),
+                olena_row["people"][0]["phone"].clone(),
+                olena_row["people"][0]["place"].clone(),
+                olena_row["people"][0]["time_zone"].clone(),
+            ),
+            "{name}: {olena_row}"
+        );
 
         let (status, anna) = call(
             &client,

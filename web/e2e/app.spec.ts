@@ -43,6 +43,12 @@ for (const [code, texts, dir] of [
         .locator("ortus-people-app")
         .getByRole("heading", { level: 1, name: texts.people as string }),
     ).toBeVisible();
+    await expect(
+      page
+        .locator("ortus-people-app")
+        .getByRole("group", { name: texts.show as string })
+        .getByRole("button", { name: texts.everyone as string }),
+    ).toHaveAttribute("aria-pressed", "true");
     await expect(page.locator("html")).toHaveAttribute("dir", dir);
     expect(errors).toEqual([]);
   });

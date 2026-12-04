@@ -1,8 +1,8 @@
 // On a phone (390 x 844): nothing wider than the screen, one pane at a
 // time. The calendar shows one day as a timeline (or the month), the
 // month and the calendars are behind a button with a way back; the event
-// editor fits with its targets 44px tall; People opens a group as
-// the whole screen with a way back; the pick page fits.
+// editor fits with its targets 44px tall; People shows the list, then a
+// profile (or a group) in its place with a way back; the pick page fits.
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import en from "../src/locales/en.js";
 
@@ -103,23 +103,45 @@ test("the calendar on a phone: a day, the side panel behind a button, the month"
   await page.screenshot({ path: "test-results/phone-calendar-month.png" });
 });
 
-test("People on a phone: sections over the list, a group with a way back", async ({ page }) => {
+/** Every one of these is at least 44px tall: a target for a finger. */
+async function tall(targets: Locator): Promise<void> {
+  for (const box of await targets.evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height)))
+    expect(box).toBeGreaterThanOrEqual(44);
+}
+
+test("People on a phone: the list, then a profile in its place with a way back; a group", async ({ page }) => {
   await page.goto("/people");
   const app = page.locator("ortus-people-app");
-  await expect(app.getByRole("list", { name: en.organisation })).toContainText("Iryna Bondar");
+  const list = app.getByRole("list", { name: en.everyone });
+  await expect(list).toContainText("Iryna Bondar");
+  // No profile until one is tapped.
+  await expect(app.getByRole("complementary")).toHaveCount(0);
+  await fullWidth(app, list);
   await fits(page, app);
+  await tall(app.locator(".filter button, .card, .search, .button"));
   await page.screenshot({ path: "test-results/phone-people.png" });
-  await app.getByRole("navigation").getByRole("button", { name: /Groups/ }).click();
+  await list.getByRole("button", { name: /Iryna Bondar/ }).click();
+  const profile = app.getByRole("complementary", { name: "Iryna Bondar" });
+  await expect(profile).toBeVisible();
+  await expect(list).toBeHidden();
+  await expect(profile.getByRole("definition").filter({ hasText: "phone-team" })).toBeVisible();
+  await fullWidth(app, profile);
+  await fits(page, app);
+  await tall(profile.locator(".button, dd a"));
+  await page.screenshot({ path: "test-results/phone-people-profile.png" });
+  await profile.getByRole("button", { name: en.back }).click();
+  await expect(list).toBeVisible();
+  await expect(list.getByRole("button", { name: /Iryna Bondar/ })).toBeFocused();
+  await expect(app.getByRole("complementary")).toHaveCount(0);
+  await app.getByRole("group", { name: en.show }).getByRole("button", { name: en.groupsFilter }).click();
   await app.getByRole("button", { name: /phone-team/ }).click();
   const members = app.getByRole("list", { name: "phone-team" });
   await expect(members).toContainText("Iryna Bondar");
-  await expect(app.getByRole("navigation")).toBeHidden();
   await fullWidth(app, members);
   await fits(page, app);
   await page.screenshot({ path: "test-results/phone-people-group.png" });
   await app.getByRole("button", { name: en.back }).click();
-  await expect(app.getByRole("list", { name: en.groupsLists })).toBeVisible();
-  await expect(app.getByRole("navigation")).toBeVisible();
+  await expect(app.getByRole("list", { name: en.groupsFilter })).toBeVisible();
   await app.getByRole("button", { name: en.newContact }).click();
   const dialog = app.getByRole("dialog", { name: en.newContact });
   await expect(dialog).toBeVisible();

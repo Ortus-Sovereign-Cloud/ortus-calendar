@@ -1562,6 +1562,9 @@ export class OrtusCalendarWeek extends LitElement {
   /** The apps switched on (from /apps), or null when not known. */
   private apps: Set<string> | null = null;
   private appsAsked = false;
+  /** A new event asked for in the address (?new=1, ?with= a person to
+   * invite, as People's Schedule does), opened once the calendars are in. */
+  private asked: { with: string } | null = null;
   private timer = 0;
   private freeTimer = 0;
   private freeAsked = 0;
@@ -1578,6 +1581,7 @@ export class OrtusCalendarWeek extends LitElement {
     if (v === "day" || v === "week" || v === "month") this.view = v;
     const at = Number(p.get("date"));
     if (at) this.anchor = at;
+    if (p.get("new") === "1") this.asked = { with: p.get("with") ?? "" };
     try {
       const hidden = JSON.parse(
         localStorage.getItem("ortus.calendar.hidden") ?? "[]",
@@ -1672,6 +1676,7 @@ export class OrtusCalendarWeek extends LitElement {
           `/calendar/events?from=${from}&to=${to}`,
         )
       ).events;
+      if (this.asked) this.openAsked(this.asked.with);
     } catch (e) {
       this.error = e instanceof ApiError ? e.message : String(e);
     }
@@ -1888,6 +1893,18 @@ export class OrtusCalendarWeek extends LitElement {
   }
 
   // --- the editor ---
+
+  /** The new event the address asked for, with the person to invite;
+   * the address forgets it, so a reload does not open it again. */
+  private openAsked(person: string): void {
+    this.asked = null;
+    const url = new URL(location.href);
+    url.searchParams.delete("new");
+    url.searchParams.delete("with");
+    history.replaceState(history.state, "", url);
+    this.newEvent(nextHalfHour(Date.now()));
+    if (person) this.addPerson({ email: person, name: null });
+  }
 
   private newEvent(start: number, end = start + 30 * 60_000): void {
     this.draft = {
