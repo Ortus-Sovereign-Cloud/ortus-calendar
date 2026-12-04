@@ -565,6 +565,42 @@ fn invitation(
     }
 }
 
+/// Tells a colleague invited for the first time, in their notifications,
+/// with the answers at hand (Accept, Maybe, Decline answer the event).
+async fn invited(
+    instance: &Instance,
+    organizer: &str,
+    user: &str,
+    theirs: &store::Event,
+    event: &Ics,
+) {
+    let who = ortus_core::auth::accounts::by_id(instance.store.as_ref(), organizer)
+        .await
+        .ok()
+        .flatten()
+        .map(|u| u.name)
+        .unwrap_or_default();
+    let what = event.summary();
+    let notice = ortus_core::notify::Notice {
+        app: "calendar",
+        kind: ortus_core::notify::Kind::Update,
+        title: &format!("{who} invited you to {what}"),
+        detail: "",
+        path: &format!("/calendar?event={}", theirs.id),
+        key: Some("invite"),
+        args: serde_json::json!({
+            "who": who,
+            "what": what,
+            "start": theirs.starts_at,
+            "end": theirs.ends_at,
+            "rsvp": format!("/calendar/events/{}/rsvp", theirs.id),
+        }),
+    };
+    if let Err(e) = ortus_core::notify::add(instance.store.as_ref(), user, &notice).await {
+        eprintln!("ortus: calendar: telling {user} of an invitation: {e}");
+    }
+}
+
 /// Sends the organiser's event to everyone it invites: colleagues get it
 /// in their calendars (keeping their answer), people outside by mail.
 /// `before` is the event as it was (to tell who was taken off it).
@@ -636,7 +672,10 @@ pub async fn publish(
                         copy.set_partstat(email, &answer);
                     }
                 }
-                upsert(instance, &user, &copy.text()).await?;
+                let theirs = upsert(instance, &user, &copy.text()).await?;
+                if !was.contains(email) {
+                    invited(instance, organizer, &user, &theirs, &event).await;
+                }
             }
             None => outside.push(email.clone()),
         }

@@ -130,6 +130,33 @@ fn invitations_answers_and_cancellations() {
         assert_eq!(vec!["marek@ministry.example".to_string()], sent[1].1);
         assert!(sent.iter().all(|m| m.2.contains("METHOD:REQUEST")));
 
+        // He hears of it in his notifications, with the answer at hand.
+        let notices = block_on(instance.store.query(
+            "SELECT title, path, template FROM core_notifications WHERE user_id = $1",
+            &[marek.as_str().into()],
+        ))
+        .unwrap();
+        assert_eq!(1, notices.len(), "{name}");
+        assert!(
+            notices[0]
+                .text(0)
+                .unwrap()
+                .ends_with("invited you to Shelter agreement review"),
+            "{name}: {:?}",
+            notices[0].text(0)
+        );
+        assert_eq!(
+            format!("/calendar?event={}", mareks.id),
+            notices[0].text(1).unwrap()
+        );
+        assert!(
+            notices[0]
+                .text(2)
+                .unwrap()
+                .contains(&format!("/calendar/events/{}/rsvp", mareks.id)),
+            "{name}"
+        );
+
         // His copy waits for an answer, at the right time.
         let copy = block_on(schedule::copy(&instance, &marek, "review@ministry.example"))
             .unwrap()
