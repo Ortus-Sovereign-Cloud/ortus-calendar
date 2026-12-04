@@ -955,7 +955,7 @@ pub async fn today(
         if item.all_day || item.end_ms <= now || item.answer.as_deref() == Some("DECLINED") {
             continue;
         }
-        let (people, place) = match store::event_by_uid(s, user, &item.uid)
+        let (people, place, call) = match store::event_by_uid(s, user, &item.uid)
             .await
             .map_err(|e| e.to_string())?
         {
@@ -974,16 +974,21 @@ pub async fn today(
                     .find(|(name, _, _)| name == "LOCATION")
                     .map(|(_, _, v)| v.replace("\\,", ",").replace("\\n", " "))
                     .filter(|v| !v.trim().is_empty());
-                (who.len() as i64, place)
+                let call = ics
+                    .lines
+                    .iter()
+                    .find_map(|l| l.strip_prefix("X-ORTUS-CALL:"))
+                    .map(|room| format!("/calls?room={}", room.trim()));
+                (who.len() as i64, place, call)
             }
-            None => (0, None),
+            None => (0, None, None),
         };
         next.push(ortus_core::today::Next {
             title: item.summary,
             start: item.start_ms,
             end: item.end_ms,
             path: item.item.path,
-            call: None,
+            call,
             people,
             place,
         });
@@ -1103,6 +1108,114 @@ pub async fn free_times(
     Ok(out)
 }
 
+/// The person's focus time going on at `now`, if any: (start, end).
+pub async fn focus_now(
+    instance: &Instance,
+    user: &str,
+    now: i64,
+) -> Result<Option<(i64, i64)>, String> {
+    let s = instance.store.as_ref();
+    let ids: Vec<String> = store::calendars(s, user)
+        .await
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    for o in store::occurrences_in(s, &ids, now - 86_400_000, now + 1)
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        if o.all_day || o.start > now || o.end <= now {
+            continue;
+        }
+        let focus = store::event(s, &o.calendar_id, &o.href)
+            .await
+            .map_err(|e| e.to_string())?
+            .is_some_and(|e| {
+                e.ical
+                    .lines()
+                    .any(|l| l.trim().eq_ignore_ascii_case("X-ORTUS-KIND:focus"))
+            });
+        if focus {
+            return Ok(Some((o.start, o.end)));
+        }
+    }
+    Ok(None)
+}
+
+/// The kind of job that sends reminders, every minute.
+pub const REMIND_JOB: &str = "calendar.remind";
+
+/// Reminders now due (an occurrence starting within its event's minutes),
+/// once each, in the calendar owner's notifications.
+pub async fn remind(instance: &Instance) -> Result<(), String> {
+    let s = instance.store.as_ref();
+    let e = |e: ortus_core::storage::StoreError| e.to_string();
+    let now = ortus_core::program::now_ms();
+    s.execute(
+        "DELETE FROM cal_reminded WHERE start < $1",
+        &[(now - 86_400_000).into()],
+    )
+    .await
+    .map_err(e)?;
+    let rows = s
+        .query(
+            "SELECT e.id, e.ical, c.user_id, e.summary FROM cal_events e JOIN cal_calendars c ON c.id = e.calendar_id WHERE e.ical LIKE '%X-ORTUS-REMIND:%'",
+            &[],
+        )
+        .await
+        .map_err(e)?;
+    for r in rows {
+        let (id, ical, user, summary) = (
+            r.text(0).unwrap_or_default(),
+            r.text(1).unwrap_or_default(),
+            r.text(2).unwrap_or_default(),
+            r.text(3).unwrap_or_default(),
+        );
+        let Some(minutes) = ical.lines().find_map(|l| {
+            l.trim()
+                .strip_prefix("X-ORTUS-REMIND:")
+                .and_then(|m| m.trim().parse::<i64>().ok())
+        }) else {
+            continue;
+        };
+        if Ics::parse(ical).main_cancelled() {
+            continue;
+        }
+        let ahead = minutes * 60_000;
+        for (start, _) in store::occurrences(ical, now, now + ahead + 60_000) {
+            let at = start - ahead;
+            // Due within the last two minutes (the job runs every minute).
+            if at > now || at <= now - 120_000 {
+                continue;
+            }
+            let fresh = s
+                .execute(
+                    "INSERT INTO cal_reminded (event_id, start, at) SELECT $1, $2, $3 WHERE NOT EXISTS (SELECT 1 FROM cal_reminded WHERE event_id = $1 AND start = $2)",
+                    &[id.into(), start.into(), now.into()],
+                )
+                .await
+                .map_err(e)?;
+            if fresh != 1 {
+                continue;
+            }
+            let notice = ortus_core::notify::Notice {
+                app: "calendar",
+                kind: ortus_core::notify::Kind::Update,
+                title: &format!("{summary} starts soon"),
+                detail: "",
+                path: &format!("/calendar?event={id}"),
+                key: Some("reminder"),
+                args: serde_json::json!({"what": summary, "start": start}),
+            };
+            if let Err(err) = ortus_core::notify::add(s, user, &notice).await {
+                eprintln!("ortus: calendar: a reminder for {user}: {err}");
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The calendar as other apps see it (`interfaces::Calendar`).
 pub struct Service {
     pub instance: std::sync::Weak<Instance>,
@@ -1172,6 +1285,16 @@ impl ortus_core::interfaces::Calendar for Service {
         Box::pin(async move {
             let instance = self.instance()?;
             free_times(&instance, user, people, from_ms, to_ms, minutes, limit).await
+        })
+    }
+    fn focus_now<'a>(
+        &'a self,
+        user: &'a str,
+        now_ms: i64,
+    ) -> ortus_core::storage::BoxFuture<'a, Result<Option<(i64, i64)>, String>> {
+        Box::pin(async move {
+            let instance = self.instance()?;
+            focus_now(&instance, user, now_ms).await
         })
     }
 }

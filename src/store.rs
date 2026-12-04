@@ -74,6 +74,16 @@ pub const MIGRATIONS: &[Migration] = &[
     );
     CREATE INDEX cal_polls_user ON cal_polls (user_id)",
     },
+    Migration {
+        version: 4,
+        name: "reminders sent",
+        sql: "CREATE TABLE cal_reminded (
+        event_id TEXT NOT NULL,
+        start BIGINT NOT NULL,
+        at BIGINT NOT NULL,
+        PRIMARY KEY (event_id, start)
+    )",
+    },
 ];
 
 /// Occurrences beyond this many are not expanded (a daily event for more

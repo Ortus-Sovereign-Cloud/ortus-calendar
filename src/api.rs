@@ -221,6 +221,9 @@ pub(crate) fn event_json(event: &store::Event, me: &str) -> Value {
         "answer": answer,
         "repeat": repeat,
         "focus": prop(&p, "X-ORTUS-KIND").is_some_and(|k| k.eq_ignore_ascii_case("focus")),
+        "kind": prop(&p, "X-ORTUS-KIND").map(|k| k.to_ascii_lowercase()).filter(|k| KINDS.contains(&k.as_str())).unwrap_or_else(|| "meeting".into()),
+        "call": prop(&p, "X-ORTUS-CALL").map(|room| format!("/calls?room={room}")),
+        "remind": prop(&p, "X-ORTUS-REMIND").and_then(|m| m.trim().parse::<i64>().ok()),
         "private": prop(&p, "CLASS").is_some_and(|k| !k.eq_ignore_ascii_case("PUBLIC")),
         "cancelled": prop(&p, "STATUS").is_some_and(|k| k.eq_ignore_ascii_case("CANCELLED")),
     })
@@ -258,7 +261,29 @@ struct EventInput {
     /// repeats keep their local time across daylight saving changes.
     #[serde(default)]
     tz: Option<String>,
+    /// meeting (the default), focus, deadline or room (a place booked).
+    #[serde(default)]
+    kind: Option<String>,
+    /// A call for the event (its own room for the people invited): true
+    /// adds one, false takes it away, left out keeps what there is.
+    #[serde(default)]
+    call: Option<bool>,
+    /// Minutes before the start to remind the person; null takes the
+    /// reminder away, left out keeps it.
+    #[serde(default, deserialize_with = "kept")]
+    remind: Option<Option<i64>>,
+    /// The room of the event's call, once made (not from the request).
+    #[serde(skip)]
+    call_room: Option<String>,
 }
+
+/// A field that may be left out (keep), null (remove) or a value.
+fn kept<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<i64>>, D::Error> {
+    Option::<i64>::deserialize(d).map(Some)
+}
+
+/// The kinds of event, by their colour on the boards.
+const KINDS: &[&str] = &["meeting", "focus", "deadline", "room"];
 
 impl EventInput {
     fn check(&self) -> Result<(), ApiError> {
@@ -286,7 +311,26 @@ impl EventInput {
         }) {
             return Err(ApiError::bad_request("Each attendee is an address."));
         }
+        if self.kind.as_deref().is_some_and(|k| !KINDS.contains(&k)) {
+            return Err(ApiError::bad_request(
+                "An event's kind is meeting, focus, deadline or room.",
+            ));
+        }
+        if matches!(self.remind, Some(Some(m)) if !(0..=10_080).contains(&m)) {
+            return Err(ApiError::bad_request(
+                "A reminder is 0 to 10080 minutes (a week) before.",
+            ));
+        }
         Ok(())
+    }
+
+    /// The kind written: focus (the old flag) or the kind given.
+    fn kind(&self) -> &str {
+        if self.focus {
+            "focus"
+        } else {
+            self.kind.as_deref().unwrap_or("meeting")
+        }
     }
 
     /// The time zone given, when it is a real one.
@@ -336,8 +380,14 @@ impl EventInput {
             "monthly" => out.push("RRULE:FREQ=MONTHLY".into()),
             _ => {}
         }
-        if self.focus {
-            out.push("X-ORTUS-KIND:focus".into());
+        if self.kind() != "meeting" {
+            out.push(format!("X-ORTUS-KIND:{}", self.kind()));
+        }
+        if let Some(room) = &self.call_room {
+            out.push(format!("X-ORTUS-CALL:{room}"));
+        }
+        if let Some(Some(minutes)) = self.remind {
+            out.push(format!("X-ORTUS-REMIND:{minutes}"));
         }
         if self.private {
             out.push("CLASS:PRIVATE".into());
@@ -390,6 +440,10 @@ pub(crate) fn event_text(
         focus: false,
         private: false,
         tz: None,
+        kind: None,
+        call: None,
+        remind: None,
+        call_room: None,
     };
     new_text(uid, input.lines(me, name, 0))
 }
@@ -405,6 +459,8 @@ const SET: &[&str] = &[
     "DESCRIPTION",
     "RRULE",
     "X-ORTUS-KIND",
+    "X-ORTUS-CALL",
+    "X-ORTUS-REMIND",
     "CLASS",
     "SEQUENCE",
     "ORGANIZER",
@@ -632,10 +688,45 @@ async fn get_event(
     Ok(ok(&event_json(&e, &me.email.to_ascii_lowercase())))
 }
 
+/// An event's own room for its call: private, the organiser and the
+/// colleagues invited (people outside cannot join calls yet).
+async fn call_room(
+    instance: &Instance,
+    me: &str,
+    summary: &str,
+    attendees: &[String],
+) -> Result<String, ApiError> {
+    let chat = instance
+        .service::<dyn ortus_core::interfaces::Chat>()
+        .await
+        .map_err(|_| ApiError::conflict("A call needs the chat app."))?;
+    let s = instance.store.as_ref();
+    let mut members = Vec::new();
+    for a in attendees {
+        if let Some(u) =
+            ortus_core::auth::accounts::by_email(s, &a.trim().to_ascii_lowercase()).await?
+        {
+            if u.id != me && !members.contains(&u.id) {
+                members.push(u.id);
+            }
+        }
+    }
+    chat.create_room(me, summary.trim(), &members)
+        .await
+        .map_err(|e| {
+            eprintln!("ortus: calendar: making an event's call room: {e}");
+            ApiError::internal()
+        })
+}
+
 async fn add_event(request: &Request, instance: &Arc<Instance>) -> Result<Response, ApiError> {
     let me = signed(request, instance).await?;
-    let input: EventInput = body(request)?;
+    let mut input: EventInput = body(request)?;
     input.check()?;
+    if input.call == Some(true) {
+        input.call_room =
+            Some(call_room(instance, &me.id, &input.summary, &input.attendees).await?);
+    }
     let s = instance.store.as_ref();
     let calendar = match &input.calendar {
         Some(id) => store::calendar(s, &me.id, id)
@@ -672,10 +763,23 @@ async fn change_event(
     instance: &Arc<Instance>,
 ) -> Result<Response, ApiError> {
     let me = signed(request, instance).await?;
-    let input: EventInput = body(request)?;
+    let mut input: EventInput = body(request)?;
     input.check()?;
     let email = me.email.to_ascii_lowercase();
     let before = mine(instance, &me.id, params.get("event").unwrap_or_default()).await?;
+    // The call and the reminder stay unless the change says otherwise.
+    let had = props(&before.ical);
+    input.call_room = match input.call {
+        Some(false) => None,
+        _ => prop(&had, "X-ORTUS-CALL"),
+    };
+    if input.call == Some(true) && input.call_room.is_none() {
+        input.call_room =
+            Some(call_room(instance, &me.id, &input.summary, &input.attendees).await?);
+    }
+    if input.remind.is_none() {
+        input.remind = Some(prop(&had, "X-ORTUS-REMIND").and_then(|m| m.trim().parse().ok()));
+    }
     if before.organizer.as_deref().is_some_and(|o| o != email) {
         return Err(ApiError {
             status: 403,
@@ -879,7 +983,7 @@ pub fn routes() -> Vec<Route> {
         route(Method::Patch, "/calendar/calendars/:calendar", "changeCalendar", "Rename or recolour a calendar: {name?, color?}.", h_change_calendar),
         route(Method::Delete, "/calendar/calendars/:calendar", "removeCalendar", "Remove a calendar with its events (not the last one).", h_remove_calendar),
         route(Method::Get, "/calendar/events", "events", "One's events between ?from= and ?to= (Unix ms, at most 62 days), repeats expanded.", h_list_events),
-        route(Method::Post, "/calendar/events", "addEvent", "A new event: {calendar?, summary, start, end, allDay, location, description, attendees, repeat (none, daily, weekdays, weekly, monthly), focus, private}. Attendees are invited.", h_add_event),
+        route(Method::Post, "/calendar/events", "addEvent", "A new event: {calendar?, summary, start, end, allDay, location, description, attendees, repeat (none, daily, weekdays, weekly, monthly), kind (meeting, focus, deadline, room), call (true: its own room for a call), remind (minutes before), private}. Attendees are invited.", h_add_event),
         route(Method::Get, "/calendar/events/:event", "event", "One event.", h_get_event),
         route(Method::Put, "/calendar/events/:event", "changeEvent", "Change one's event (as addEvent); attendees are told, and those taken off get a cancellation.", h_change_event),
         route(Method::Delete, "/calendar/events/:event", "removeEvent", "Remove an event: its attendees get a cancellation; removing an invitation declines it.", h_remove_event),
@@ -909,6 +1013,10 @@ mod tests {
             focus: false,
             private: false,
             tz: Some("Europe/Warsaw".into()),
+            kind: None,
+            call: None,
+            remind: None,
+            call_room: None,
         };
         let text = new_text("w@x", input.lines("o@m.example", "O", 0));
         assert!(
@@ -950,6 +1058,10 @@ mod tests {
             focus: false,
             private: false,
             tz: None,
+            kind: None,
+            call: None,
+            remind: None,
+            call_room: None,
         };
         let text = changed_text(before, input.lines("o@m.example", "O", 1));
         assert!(

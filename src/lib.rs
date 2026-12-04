@@ -61,6 +61,25 @@ impl App for Calendar {
         Some(dav::calendar)
     }
 
+    fn periodic(&self) -> Vec<(&'static str, i64)> {
+        // At most once a minute (the core runs nothing more often).
+        vec![(schedule::REMIND_JOB, 60_000)]
+    }
+
+    fn outside_jobs(
+        &self,
+        instance: &Arc<ortus_core::instance::Instance>,
+    ) -> Vec<ortus_core::app::OutsideJobKind> {
+        let instance = Arc::clone(instance);
+        vec![ortus_core::app::OutsideJobKind {
+            kind: schedule::REMIND_JOB.into(),
+            handler: Box::new(move |_| {
+                let instance = Arc::clone(&instance);
+                Box::pin(async move { schedule::remind(&instance).await })
+            }),
+        }]
+    }
+
     fn well_known(&self) -> Vec<(&'static str, &'static str)> {
         vec![("caldav", "/dav/calendar/")]
     }
